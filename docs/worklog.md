@@ -34,6 +34,14 @@
 9. 실행 파일 배치 후 `agent-admin`으로 실행, 점검 5단계와 리슨·프로세스 확인
 10. 보너스: 방화벽 규칙·ACL 되돌리기와 재적용 (→ [bonus.md](./bonus.md))
 
+순서를 바꾸면 생기는 위험
+
+- **SSH 설정 변경 전에 백업·`sshd -t`**: 문법 오류가 있는 채로 재시작하면 sshd가 뜨지 않아 접속 수단을 잃습니다.
+- **방화벽은 허용 규칙을 먼저 추가한 뒤 활성화**: 기본 차단이 먼저 켜지면 새 SSH 포트(20022)와 앱 포트(15034)까지 막힙니다.
+- **계정·그룹을 먼저 만든 뒤 디렉토리 소유자·그룹 지정**: 그룹이 없으면 `chown`이 실패합니다.
+- **디렉토리 권한을 잡은 뒤 키 파일 생성**: 그래야 파일이 `agent-core` 그룹을 이어받습니다(setgid `2770`).
+- **키 파일·환경 변수·권한을 모두 맞춘 뒤 앱 실행**: 하나라도 어긋나면 그 단계에서 점검이 멈춥니다.
+
 ## 3. 되돌리기 절차
 
 설정을 바꾸기 **전에** 적어 둔 절차를 그대로 실었습니다.
@@ -43,6 +51,14 @@
 [접속을 잃었을 때] Windows에서 docker exec -it -u root practice bash 로 진입해 위 절차 수행
 [방화벽 되돌리기] sudo ufw disable (규칙 제거: sudo ufw delete allow 20022/tcp, 15034/tcp)
 ```
+
+접속을 잃었을 때 복구 순서
+
+1. Windows에서 `docker exec -it -u root practice bash`로 컨테이너에 root로 진입한다.
+2. `cp -a /etc/ssh/sshd_config.bak /etc/ssh/sshd_config`로 설정을 복구한다.
+3. `sshd -t`로 문법을 검사한다 (오류가 없어야 함).
+4. 실행 중인 sshd를 `pkill -x sshd`로 끝내고 `/usr/sbin/sshd`로 다시 시작한다.
+5. 방화벽 때문에 막혔다면 `ufw disable`로 끄거나 `ufw delete allow …`로 규칙을 정리한다.
 
 보너스 과제 단계에서 아래 한 줄을 추가했습니다.
 
@@ -121,6 +137,8 @@ root@localhost: Permission denied (publickey,password).
 ```
 
 ### 4-3. 방화벽 정책
+
+기본 정책은 `deny (incoming)`이라 허용하지 않은 포트는 모두 막히고, 허용 규칙을 먼저 추가한 뒤에 켜야 사용 중인 접속이 끊기지 않습니다. 그래서 규칙 추가 → `Status: inactive` 확인 → `ufw enable` 순서로 진행했습니다.
 
 허용 규칙을 먼저 추가하고(방화벽 꺼진 상태), 그다음 활성화했습니다.
 
@@ -267,6 +285,15 @@ AGENT_KEY_PATH=/home/agent-admin/agent-app/api_keys
 AGENT_HOME=/home/agent-admin/agent-app
 ```
 
+환경 변수 4종의 용도
+
+| 변수 | 값 | 용도 |
+|------|----|------|
+| `AGENT_HOME` | `/home/agent-admin/agent-app` | 앱의 기준 디렉토리. 실행 파일이 놓이는 곳 |
+| `AGENT_PORT` | `15034` | 앱이 리슨할 포트. 방화벽 허용 포트와 같아야 함 |
+| `AGENT_UPLOAD_DIR` | `/home/agent-admin/agent-app/upload_files` | 공용 자료 디렉토리 |
+| `AGENT_KEY_PATH` | `/home/agent-admin/agent-app/api_keys` | 키 파일이 든 **디렉토리**(파일 경로가 아님) |
+
 설정 방식: `/home/agent-admin/.agent_env`에 `export` 4줄을 두고, `.profile`과 `.bashrc`(맨 위)에서 불러옵니다.
 
 ### 4-7. 애플리케이션 실행 점검
@@ -309,6 +336,18 @@ Agent READY
 2026-12-18 04:24:03,135 [INFO] Agent listening at port 15034
 ```
 
+실행 점검 5단계의 의미와, 실패했을 때 먼저 의심할 곳
+
+| 단계 | 점검 대상 | 이 서버에서 통과한 근거 | 실패하면 먼저 볼 곳 |
+|------|-----------|------------------------|--------------------|
+| 1/5 User Account | 실행 계정이 root가 아닌지 | `Running as service user 'agent-admin' (uid=1003)` | root나 `sudo` 그대로 실행하지 않았는지. `sudo -u agent-admin`으로 실행했는지 (요구사항 3, 6) |
+| 2/5 Environment Variables | 환경 변수 4종이 모두 설정됐는지 | `All required Envs correct` | 명령에 4종을 모두 넘겼는지, 오타가 없는지, `AGENT_KEY_PATH`에 파일이 아니라 **디렉토리** 경로를 넣었는지 (요구사항 5) |
+| 3/5 Required Files | `secret.key`가 있고 읽히는지 | `Verified 'secret.key' with correct key string.` | 키 파일 위치와 내용, `api_keys`의 `agent-core` 그룹 권한, 홈 디렉토리 통과(x) 권한 (요구사항 4, 5) |
+| 4/5 Port Availability | 포트 15034를 쓸 수 있는지 | `Port 15034 is available.` | 이전에 실행한 앱이 아직 떠 있는지(`ss -tlnH \| grep 15034`), `AGENT_PORT` 값 (요구사항 2, 5) |
+| 5/5 Log Permission | 로그 디렉토리에 쓸 수 있는지 | `Log directory is writable: /var/log/agent-app` | `/var/log/agent-app`의 소유 그룹이 `agent-core`인지, `2770` 권한과 `agent-admin`의 그룹 소속 (요구사항 4) |
+
+앞 단계에서 멈추면 뒤 단계는 실행되지 않으므로, 멈춘 번호가 곧 다시 볼 요구사항을 알려 줍니다.
+
 실행 중인 앱 확인 (다른 창에서)
 
 ```console
@@ -332,7 +371,7 @@ $ ps -u agent-admin
 
 ### 키 값을 기록에서 제외한 이유
 
-수행 내역서와 명령어 기록은 GitHub 저장소로 공개·공유되는 문서입니다. 키 값이 한 번이라도 기록되면 저장소 이력에 계속 남아 회수하기 어렵습니다. 그래서 값은 적지 않고 경로 변수(`$K`)와 `ls -l` 권한 출력으로만 "파일이 있고 핵심 그룹만 접근 가능하다"는 것을 증명했습니다. (이번 값은 실습용 시험 값이지만 운영에서도 같은 방식으로 다룹니다.)
+수행 내역서와 명령어 기록은 GitHub 저장소로 공개·공유되는 문서입니다. 키 값이 한 번이라도 기록되면 저장소 이력에 계속 남아 회수하기 어렵습니다. 키 파일은 `agent-core` 그룹만 읽을 수 있게 제한하고(접근 제한), 그 값은 문서에도 남기지 않는(기록 제한) 두 겹으로 보호합니다. 그래서 값은 적지 않고 경로 변수(`$K`)와 `ls -l` 권한 출력으로만 "파일이 있고 핵심 그룹만 접근 가능하다"는 것을 증명했습니다. (이번 값은 실습용 시험 값이지만 운영에서도 같은 방식으로 다룹니다.)
 
 ## 6. 체크리스트
 

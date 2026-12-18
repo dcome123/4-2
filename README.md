@@ -172,6 +172,16 @@ All Boot Checks Passed!
 Agent READY
 ```
 
+⑨-1 점검 5단계의 의미와 실패 시 먼저 볼 곳 🔎
+
+| 단계 | 점검 대상 | 실패하면 먼저 볼 곳 |
+|------|-----------|--------------------|
+| 1/5 | 실행 계정이 root가 아닌지 | `sudo -u agent-admin`으로 실행했는지 |
+| 2/5 | 환경 변수 4종 설정 | 4종을 모두 넘겼는지, `AGENT_KEY_PATH`가 디렉토리인지 |
+| 3/5 | 키 파일 존재·읽기 | `api_keys`의 `agent-core` 권한, 홈 디렉토리 통과(x) 권한 |
+| 4/5 | 포트 15034 사용 가능 | 이전 앱이 아직 실행 중인지(`ss -tlnH \| grep 15034`) |
+| 5/5 | 로그 디렉토리 쓰기 | `/var/log/agent-app`이 `agent-core` 그룹, `2770`인지 |
+
 ⑩ 지정 포트 리슨과 프로세스 2개 ⚙️
 
 ```console
@@ -203,6 +213,8 @@ $ ps -u agent-admin
 [방화벽 되돌리기] sudo ufw disable (규칙 제거: sudo ufw delete allow 20022/tcp, 15034/tcp)
 [ACL 되돌리기]   sudo setfacl -x u:agent-test,d:u:agent-test /home/agent-admin/agent-app/upload_files
 ```
+
+접속을 잃었을 때는 ① `docker exec -it -u root practice bash`로 진입 → ② 설정 파일 복구 → ③ `sshd -t` → ④ sshd 재시작 → ⑤ 방화벽 정리 순서로 복구합니다. 자세한 순서는 [worklog 3](./docs/worklog.md#3-되돌리기-절차)에 있습니다.
 
 ## ⭐ 5. 보너스 과제
 
