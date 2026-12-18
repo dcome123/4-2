@@ -24,15 +24,25 @@
 ## 2. 작업 순서
 
 1. 사전 확인: 컨테이너 `practice`의 포트 매핑·`NET_ADMIN` 권한, 접속 계정, 아키텍처, 패키지 설치 상태
+   - ⚠️ 실패하면: `NET_ADMIN`이 없으면 방화벽 활성화가 실패하고, 포트 매핑이 없으면 호스트에서 접속할 수 없다.
 2. **되돌리기 절차 기록**과 `sshd_config` 백업 (설정 변경 전)
+   - ⚠️ 실패하면: 백업 없이 수정하면 잘못된 설정을 복구할 방법이 없다.
 3. 방화벽 허용 규칙 2개 추가 (방화벽은 아직 꺼 둔 상태)
+   - ⚠️ 실패하면: 규칙 없이 방화벽을 켜면 사용 중인 접속이 끊긴다.
 4. `sshd_config` 수정(포트 20022, root 차단) → `sshd -t` → sshd 시작 → 새 접속으로 점검
+   - ⚠️ 실패하면: 문법 오류가 있으면 sshd가 뜨지 않고(`sshd -t`로 예방), `/run/sshd`가 없으면 시작이 실패한다.
 5. 방화벽 활성화와 허용 포트 확인
+   - ⚠️ 실패하면: 허용 규칙이 빠져 있으면 20022·15034가 모두 막힌다.
 6. 계정 3개·그룹 2개 생성, sudoers 규칙과 문법 검사
+   - ⚠️ 실패하면: 그룹이 없으면 계정 생성이 실패하고, sudoers 문법 오류는 sudo 전체를 망가뜨린다(`visudo -cf`로 예방).
 7. 디렉토리 생성과 그룹 권한, ACL 설정, 접근 허용·거부 확인
+   - ⚠️ 실패하면: 홈 디렉토리 통과(x) 권한이 없으면 하위 디렉토리에 닿지 못하고, 그룹 권한만으로는 `agent-test`만 분리할 수 없다.
 8. 키 파일 생성·권한 설정, 환경 변수 4종 설정
+   - ⚠️ 실패하면: 권한이 너무 넓으면 키가 노출되고 너무 좁으면 점검 3단계가 실패하며, 환경 변수가 빠지면 2단계가 실패한다.
 9. 실행 파일 배치 후 `agent-admin`으로 실행, 점검 5단계와 리슨·프로세스 확인
+   - ⚠️ 실패하면: 멈춘 단계 번호가 다시 볼 요구사항을 알려 준다(아래 5단계 표).
 10. 보너스: 방화벽 규칙·ACL 되돌리기와 재적용 (→ [bonus.md](./bonus.md))
+   - ⚠️ 실패하면: 재적용을 빼먹으면 `agent-test`가 쓰기 가능한 상태로 남는다.
 
 순서를 바꾸면 생기는 위험
 
@@ -90,6 +100,8 @@ ufw is already the newest version (0.36.1-4ubuntu0.1).
 > 참고: 컨테이너 안에서 `sudo`를 쓰기 위해 `learner` 암호를 재설정해야 했습니다. (Windows에서 `docker exec -u root practice passwd learner` 사용, 암호는 기록하지 않음)
 
 ### 4-2. SSH 접속 보안
+
+포트를 `20022`로 바꾸면 기본 포트 22를 노리는 자동 스캔을 피하고, root 원격 로그인을 막으면 공격자가 계정 이름까지 맞혀야 해 무차별 대입의 효과가 줄어듭니다. 아래에서 설정값(`sshd -T`)과 실제 리슨(`ss`)을 둘 다 확인하고, 새 접속으로 점검했습니다.
 
 백업과 변경 전 상태
 
@@ -182,6 +194,16 @@ uid=1004(agent-dev) gid=1007(agent-dev) groups=1007(agent-dev),1004(agent-common
 uid=1005(agent-test) gid=1008(agent-test) groups=1008(agent-test),1004(agent-common)
 ```
 
+그룹 분류 기준
+
+| 계정 | 역할 | agent-common | agent-core | `upload_files` | `api_keys`·`/var/log/agent-app` |
+|------|------|:---:|:---:|----------------|--------------------------------|
+| agent-admin | 관리자 | ✅ | ✅ | 읽기·쓰기 | 읽기·쓰기 |
+| agent-dev | 개발자 | ✅ | ✅ | 읽기·쓰기 | 읽기·쓰기 |
+| agent-test | 테스터 | ✅ | ❌ | 읽기만 (ACL) | 접근 불가 |
+
+위 `id` 출력과 표가 대응합니다. admin·dev의 `groups=` 목록에는 `agent-common`, `agent-core`가 모두 있고, test에는 `agent-common`만 있습니다.
+
 sudoers 규칙 한 줄과 문법 검사
 
 ```console
@@ -241,7 +263,9 @@ default:mask::rwx
 default:other::---
 ```
 
-접근 허용·거부 확인
+💡 `agent-test`도 `agent-common` 소속이라 그룹 권한(`rwx`)을 따르므로, 그룹 권한을 낮추면 같은 그룹의 admin·dev 쓰기까지 사라집니다. 그래서 ACL의 `user:agent-test:r-x`로 계정 하나만 읽기로 제한했습니다.
+
+접근 허용·거부 확인 (각 명령의 대상 디렉토리는 경로에 그대로 표시)
 
 ```console
 $ sudo -u agent-dev touch /home/agent-admin/agent-app/upload_files/dev_test.txt && echo "dev write OK"
@@ -294,6 +318,8 @@ AGENT_HOME=/home/agent-admin/agent-app
 | `AGENT_UPLOAD_DIR` | `/home/agent-admin/agent-app/upload_files` | 공용 자료 디렉토리 |
 | `AGENT_KEY_PATH` | `/home/agent-admin/agent-app/api_keys` | 키 파일이 든 **디렉토리**(파일 경로가 아님) |
 
+절대 경로로 고정한 이유: 상대 경로는 실행 위치에 따라 가리키는 곳이 달라지므로, `agent-admin`이 어느 셸·위치에서 실행해도 같은 디렉토리를 가리키도록 `/`로 시작하는 경로를 썼습니다. (자세한 설명은 5번 참고)
+
 설정 방식: `/home/agent-admin/.agent_env`에 `export` 4줄을 두고, `.profile`과 `.bashrc`(맨 위)에서 불러옵니다.
 
 ### 4-7. 애플리케이션 실행 점검
@@ -338,13 +364,13 @@ Agent READY
 
 실행 점검 5단계의 의미와, 실패했을 때 먼저 의심할 곳
 
-| 단계 | 점검 대상 | 이 서버에서 통과한 근거 | 실패하면 먼저 볼 곳 |
-|------|-----------|------------------------|--------------------|
-| 1/5 User Account | 실행 계정이 root가 아닌지 | `Running as service user 'agent-admin' (uid=1003)` | root나 `sudo` 그대로 실행하지 않았는지. `sudo -u agent-admin`으로 실행했는지 (요구사항 3, 6) |
-| 2/5 Environment Variables | 환경 변수 4종이 모두 설정됐는지 | `All required Envs correct` | 명령에 4종을 모두 넘겼는지, 오타가 없는지, `AGENT_KEY_PATH`에 파일이 아니라 **디렉토리** 경로를 넣었는지 (요구사항 5) |
-| 3/5 Required Files | `secret.key`가 있고 읽히는지 | `Verified 'secret.key' with correct key string.` | 키 파일 위치와 내용, `api_keys`의 `agent-core` 그룹 권한, 홈 디렉토리 통과(x) 권한 (요구사항 4, 5) |
-| 4/5 Port Availability | 포트 15034를 쓸 수 있는지 | `Port 15034 is available.` | 이전에 실행한 앱이 아직 떠 있는지(`ss -tlnH \| grep 15034`), `AGENT_PORT` 값 (요구사항 2, 5) |
-| 5/5 Log Permission | 로그 디렉토리에 쓸 수 있는지 | `Log directory is writable: /var/log/agent-app` | `/var/log/agent-app`의 소유 그룹이 `agent-core`인지, `2770` 권한과 `agent-admin`의 그룹 소속 (요구사항 4) |
+| 단계 | 점검 | 통과 근거 (이 서버 출력) | 실패 시 먼저 볼 곳 |
+|------|------|--------------------------|--------------------|
+| 1/5 | root가 아닌 실행 계정 | `Running as service user 'agent-admin' (uid=1003)` | `sudo -u agent-admin`으로 실행했는가 |
+| 2/5 | 환경 변수 4종 | `All required Envs correct` | 4종을 모두 넘겼는가, `AGENT_KEY_PATH`가 디렉토리인가 |
+| 3/5 | 키 파일 존재·읽기 | `Verified 'secret.key' with correct key string.` | `api_keys`의 `agent-core` 권한, 홈 디렉토리 통과(x) |
+| 4/5 | 포트 15034 사용 가능 | `Port 15034 is available.` | 이전 앱이 아직 떠 있는가(`ss -tlnH \| grep 15034`) |
+| 5/5 | 로그 디렉토리 쓰기 | `Log directory is writable: /var/log/agent-app` | `/var/log/agent-app`이 `agent-core`, `2770`인가 |
 
 앞 단계에서 멈추면 뒤 단계는 실행되지 않으므로, 멈춘 번호가 곧 다시 볼 요구사항을 알려 줍니다.
 
@@ -371,7 +397,7 @@ $ ps -u agent-admin
 
 ### 키 값을 기록에서 제외한 이유
 
-수행 내역서와 명령어 기록은 GitHub 저장소로 공개·공유되는 문서입니다. 키 값이 한 번이라도 기록되면 저장소 이력에 계속 남아 회수하기 어렵습니다. 키 파일은 `agent-core` 그룹만 읽을 수 있게 제한하고(접근 제한), 그 값은 문서에도 남기지 않는(기록 제한) 두 겹으로 보호합니다. 그래서 값은 적지 않고 경로 변수(`$K`)와 `ls -l` 권한 출력으로만 "파일이 있고 핵심 그룹만 접근 가능하다"는 것을 증명했습니다. (이번 값은 실습용 시험 값이지만 운영에서도 같은 방식으로 다룹니다.)
+수행 내역서와 명령어 기록은 GitHub 저장소로 공개·공유되는 문서입니다. 키 값이 한 번이라도 기록되면 저장소 이력에 계속 남아 회수하기 어렵습니다. 키 파일과 로그 디렉토리는 같은 최소 권한 원칙으로 `agent-core` 그룹에만 열고(접근 제한), 키 값은 문서에도 남기지 않아(기록 제한) 두 겹으로 보호합니다. 그래서 값은 적지 않고 경로 변수(`$K`)와 `ls -l` 권한 출력으로만 "파일이 있고 핵심 그룹만 접근 가능하다"는 것을 증명했습니다. (이번 값은 실습용 시험 값이지만 운영에서도 같은 방식으로 다룹니다.)
 
 ## 6. 체크리스트
 

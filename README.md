@@ -59,9 +59,13 @@ permitrootlogin no
 $ ss -tlnH | grep 20022
 LISTEN 0      128    0.0.0.0:20022 0.0.0.0:*
 LISTEN 0      128       [::]:20022    [::]:*
-$ ssh -p 20022 -o NumberOfPasswordPrompts=1 root@localhost
+$ ssh -p 20022 -o StrictHostKeyChecking=accept-new learner@localhost whoami   # 새 접속 점검 ✅
+learner
+$ ssh -p 20022 -o NumberOfPasswordPrompts=1 root@localhost                    # root 원격 로그인 ❌
 root@localhost: Permission denied (publickey,password).
 ```
+
+💡 포트를 `20022`로 바꾸면 기본 포트 22를 노리는 자동 스캔을 피하고, root 원격 로그인을 막으면 공격자가 계정 이름까지 맞혀야 해 무차별 대입의 효과가 줄어듭니다. 그래서 설정값(`sshd -T`)과 실제 리슨(`ss`)을 둘 다 확인했습니다.
 
 ② 방화벽 활성, 허용 인바운드 포트 2개 🧱
 
@@ -80,14 +84,25 @@ To                         Action      From
 15034/tcp (v6)             ALLOW IN    Anywhere (v6)
 ```
 
+💡 IPv4 규칙 2줄과 IPv6(`(v6)`) 규칙 2줄, 모두 4줄이 허용 포트 둘(20022, 15034)에 대응합니다. 기본 정책은 `deny (incoming)`이라 나머지 포트는 모두 막힙니다.
+
 ③ 그룹 소속 확인 (admin·dev는 핵심 그룹 포함, test는 공용 그룹만) 👥
 
 ```console
+$ sudo useradd -m -s /bin/bash -G agent-common,agent-core agent-admin
+$ sudo useradd -m -s /bin/bash -G agent-common,agent-core agent-dev
+$ sudo useradd -m -s /bin/bash -G agent-common agent-test
 $ id agent-admin; id agent-dev; id agent-test
 uid=1003(agent-admin) gid=1006(agent-admin) groups=1006(agent-admin),1004(agent-common),1005(agent-core)
 uid=1004(agent-dev) gid=1007(agent-dev) groups=1007(agent-dev),1004(agent-common),1005(agent-core)
 uid=1005(agent-test) gid=1008(agent-test) groups=1008(agent-test),1004(agent-common)
 ```
+
+| 계정 | 역할 | agent-common | agent-core | `upload_files` | `api_keys`·`/var/log/agent-app` |
+|------|------|:---:|:---:|----------------|--------------------------------|
+| agent-admin | 관리자 | ✅ | ✅ | 읽기·쓰기 | 읽기·쓰기 |
+| agent-dev | 개발자 | ✅ | ✅ | 읽기·쓰기 | 읽기·쓰기 |
+| agent-test | 테스터 | ✅ | ❌ | 읽기만 (ACL) | 접근 불가 |
 
 ④ 디렉토리 소유자와 권한 📁
 
@@ -119,20 +134,22 @@ default:mask::rwx
 default:other::---
 ```
 
+💡 `agent-test`도 `agent-common` 소속이라 그룹 권한(`rwx`)을 따르므로, 그룹 권한을 낮추면 admin·dev의 쓰기까지 사라집니다. 그래서 `user:agent-test:r-x` 항목으로 계정 하나만 읽기로 제한했습니다.
+
 ⑥ 계정별 접근 결과: 허용 ✅ → 거부 ❌
 
 ```console
-$ sudo -u agent-dev touch /home/agent-admin/agent-app/upload_files/dev_test.txt && echo "dev write OK"
+$ sudo -u agent-dev touch /home/agent-admin/agent-app/upload_files/dev_test.txt && echo "dev write OK"   # ✅ upload_files 쓰기 (agent-dev)
 dev write OK
-$ sudo -u agent-test ls /home/agent-admin/agent-app/upload_files
+$ sudo -u agent-test ls /home/agent-admin/agent-app/upload_files   # ✅ upload_files 읽기 (agent-test)
 dev_test.txt
-$ sudo -u agent-test touch /home/agent-admin/agent-app/upload_files/test_write.txt
+$ sudo -u agent-test touch /home/agent-admin/agent-app/upload_files/test_write.txt   # ❌ upload_files 쓰기 (agent-test)
 touch: cannot touch '/home/agent-admin/agent-app/upload_files/test_write.txt': Permission denied
-$ sudo -u agent-test ls /home/agent-admin/agent-app/api_keys
+$ sudo -u agent-test ls /home/agent-admin/agent-app/api_keys   # ❌ api_keys 목록 (agent-test)
 ls: cannot open directory '/home/agent-admin/agent-app/api_keys': Permission denied
-$ sudo -u agent-test ls /var/log/agent-app
+$ sudo -u agent-test ls /var/log/agent-app   # ❌ 로그 디렉토리 목록 (agent-test)
 ls: cannot open directory '/var/log/agent-app': Permission denied
-$ sudo -u agent-test cat /home/agent-admin/agent-app/api_keys/secret.key
+$ sudo -u agent-test cat /home/agent-admin/agent-app/api_keys/secret.key   # ❌ 키 파일 읽기 (agent-test)
 cat: /home/agent-admin/agent-app/api_keys/secret.key: Permission denied
 ```
 
@@ -142,6 +159,8 @@ cat: /home/agent-admin/agent-app/api_keys/secret.key: Permission denied
 $ sudo -u agent-admin ls -l /home/agent-admin/agent-app/api_keys/secret.key
 -rw-rw---- 1 agent-admin agent-core 19 Dec 18 04:21 /home/agent-admin/agent-app/api_keys/secret.key
 ```
+
+💡 키 파일과 로그 디렉토리는 같은 **최소 권한 원칙**으로 `agent-core`에만 열었고, 키 값은 문서에도 남기지 않았습니다.
 
 ⑧ 새 셸에서 환경 변수 4종 확인 🌱
 
@@ -156,6 +175,10 @@ AGENT_HOME=/home/agent-admin/agent-app
 ⑨ 일반 계정(`agent-admin`)으로 실행해 점검 5단계 통과 ▶️
 
 ```console
+$ sudo -u agent-admin env AGENT_HOME=/home/agent-admin/agent-app AGENT_PORT=15034 \
+    AGENT_UPLOAD_DIR=/home/agent-admin/agent-app/upload_files \
+    AGENT_KEY_PATH=/home/agent-admin/agent-app/api_keys \
+    /home/agent-admin/agent-app/agent-app-linux-x86
 >>> Starting Agent Boot Sequence...
 [1/5] Checking User Account               [OK]
    ... Running as service user 'agent-admin' (uid=1003)
@@ -172,15 +195,15 @@ All Boot Checks Passed!
 Agent READY
 ```
 
-⑨-1 점검 5단계의 의미와 실패 시 먼저 볼 곳 🔎
+⑨-1 점검 5단계: 무엇을 보고, 실패하면 어디를 볼까 🔎
 
-| 단계 | 점검 대상 | 실패하면 먼저 볼 곳 |
-|------|-----------|--------------------|
-| 1/5 | 실행 계정이 root가 아닌지 | `sudo -u agent-admin`으로 실행했는지 |
-| 2/5 | 환경 변수 4종 설정 | 4종을 모두 넘겼는지, `AGENT_KEY_PATH`가 디렉토리인지 |
-| 3/5 | 키 파일 존재·읽기 | `api_keys`의 `agent-core` 권한, 홈 디렉토리 통과(x) 권한 |
-| 4/5 | 포트 15034 사용 가능 | 이전 앱이 아직 실행 중인지(`ss -tlnH \| grep 15034`) |
-| 5/5 | 로그 디렉토리 쓰기 | `/var/log/agent-app`이 `agent-core` 그룹, `2770`인지 |
+| 단계 | 점검 | 실패 시 먼저 볼 곳 |
+|------|------|--------------------|
+| 1/5 | root가 아닌 실행 계정 | `sudo -u agent-admin`으로 실행했는가 |
+| 2/5 | 환경 변수 4종 | 4종을 모두 넘겼는가, `AGENT_KEY_PATH`가 디렉토리인가 |
+| 3/5 | 키 파일 존재·읽기 | `api_keys`의 `agent-core` 권한, 홈 디렉토리 통과(x) |
+| 4/5 | 포트 15034 사용 가능 | 이전 앱이 아직 떠 있는가 |
+| 5/5 | 로그 디렉토리 쓰기 | `/var/log/agent-app`이 `agent-core`, `2770`인가 |
 
 ⑩ 지정 포트 리슨과 프로세스 2개 ⚙️
 
